@@ -2,7 +2,12 @@ import com.openai.client.OpenAIClient;
 import com.openai.client.okhttp.OpenAIOkHttpClient;
 import com.openai.models.chat.completions.ChatCompletion;
 import com.openai.models.chat.completions.ChatCompletionCreateParams;
-import tools.ReadFileTool;
+import com.openai.models.chat.completions.ChatCompletionTool;
+import com.openai.models.shared.FunctionDefinition;
+import com.openai.models.shared.FunctionParameters;
+
+import java.util.List;
+import java.util.Map;
 
 public class Main {
     public static void main(String[] args) {
@@ -28,11 +33,31 @@ public class Main {
                 .baseUrl(baseUrl)
                 .build();
 
+        // Build the Read tool spec manually
+        ChatCompletionTool readTool = ChatCompletionTool.builder()
+                .function(FunctionDefinition.builder()
+                        .name("Read")
+                        .description("Read and return the contents of a file")
+                        .parameters(FunctionParameters.builder()
+                                .putAdditionalProperty("type", "object")
+                                .putAdditionalProperty("properties", Map.of(
+                                        "file_path", Map.of(
+                                                "type", "string",
+                                                "description", "The path to the file to read"
+                                        )
+                                ))
+                                .putAdditionalProperty("required", List.of("file_path"))
+                                .build()
+                        )
+                        .build()
+                )
+                .build();
+
         ChatCompletion response = client.chat().completions().create(
                 ChatCompletionCreateParams.builder()
                         .model("anthropic/claude-haiku-4.5")
                         .addUserMessage(prompt)
-                        .addTool(ReadTool)
+                        .addTool(readTool)   // <-- the actual variable
                         .build()
         );
 
@@ -40,10 +65,8 @@ public class Main {
             throw new RuntimeException("no choices in response");
         }
 
-        // You can use print statements as follows for debugging, they'll be visible when running tests.
         System.err.println("Logs from your program will appear here!");
 
-        // TODO: Uncomment the line below to pass the first stage
         System.out.print(response.choices().get(0).message().content().orElse(""));
     }
 }
