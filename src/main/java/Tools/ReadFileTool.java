@@ -1,5 +1,4 @@
-package tools;
-
+// No package declaration - keep it in src/main/java/ alongside Main.java
 import com.fasterxml.jackson.annotation.JsonClassDescription;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
@@ -8,6 +7,6 @@ import com.fasterxml.jackson.annotation.JsonPropertyDescription;
 public class ReadFileTool {
 
     @JsonPropertyDescription("The path to the file to read")
-    @JsonProperty("file_path")
+    @JsonProperty(value = "file_path", required = true)
     public String filePath;
 }
