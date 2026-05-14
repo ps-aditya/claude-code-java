@@ -1,4 +1,4 @@
-# Build Your Own Claude Code — Java
+# Build Your Own Claude Code - Java
  
 A from-scratch implementation of an AI coding assistant in Java. The assistant uses an LLM via the OpenRouter API to understand natural language prompts and autonomously complete multi-step coding tasks through an agent loop.
  
