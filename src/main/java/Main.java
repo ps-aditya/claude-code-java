@@ -9,6 +9,7 @@ import com.openai.models.chat.completions.ChatCompletionCreateParams;
 import com.openai.models.chat.completions.ChatCompletionMessageParam;
 import com.openai.models.chat.completions.ChatCompletionTool;
 import com.openai.models.chat.completions.ChatCompletionToolMessageParam;
+import com.openai.models.chat.completions.ChatCompletionUserMessageParam;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -43,6 +44,7 @@ public class Main {
                 .baseUrl(baseUrl)
                 .build();
 
+        // --- Read tool (unchanged) ---
         ChatCompletionTool readTool = ChatCompletionTool.builder()
                 .function(FunctionDefinition.builder()
                         .name("Read")
@@ -62,24 +64,46 @@ public class Main {
                 )
                 .build();
 
-        // 1. Initialize conversation history with the user's prompt
+        // --- Write tool (new) ---
+        ChatCompletionTool writeTool = ChatCompletionTool.builder()
+                .function(FunctionDefinition.builder()
+                        .name("Write")
+                        .description("Write content to a file")
+                        .parameters(FunctionParameters.builder()
+                                .putAdditionalProperty("type", JsonValue.from("object"))
+                                .putAdditionalProperty("properties", JsonValue.from(Map.of(
+                                        "file_path", Map.of(
+                                                "type", "string",
+                                                "description", "The path of the file to write to"
+                                        ),
+                                        "content", Map.of(
+                                                "type", "string",
+                                                "description", "The content to write to the file"
+                                        )
+                                )))
+                                .putAdditionalProperty("required", JsonValue.from(List.of("file_path", "content")))
+                                .build()
+                        )
+                        .build()
+                )
+                .build();
+
         List<ChatCompletionMessageParam> messages = new ArrayList<>();
         messages.add(ChatCompletionMessageParam.ofUser(
-                com.openai.models.chat.completions.ChatCompletionUserMessageParam.builder()
+                ChatCompletionUserMessageParam.builder()
                         .content(prompt)
                         .build()
         ));
 
         ObjectMapper mapper = new ObjectMapper();
 
-        // 2. Agent loop
         while (true) {
-            // Call the API with the full message history
             ChatCompletion response = client.chat().completions().create(
                     ChatCompletionCreateParams.builder()
                             .model("anthropic/claude-haiku-4.5")
                             .messages(messages)
                             .addTool(readTool)
+                            .addTool(writeTool)   // advertise Write tool
                             .build()
             );
 
@@ -90,7 +114,6 @@ public class Main {
             var choice = response.choices().get(0);
             var message = choice.message();
 
-            // 3. Add assistant's response to history
             messages.add(ChatCompletionMessageParam.ofAssistant(
                     ChatCompletionAssistantMessageParam.builder()
                             .content(message.content().orElse(""))
@@ -98,14 +121,12 @@ public class Main {
                             .build()
             ));
 
-            // 4. Check for tool calls — if none, we're done
             var toolCalls = message.toolCalls();
             if (toolCalls.isEmpty() || toolCalls.get().isEmpty()) {
                 System.out.print(message.content().orElse(""));
                 return;
             }
 
-            // 5. Execute each tool call and add results to history
             for (var toolCall : toolCalls.get()) {
                 String functionName = toolCall.function().name();
                 String arguments = toolCall.function().arguments();
@@ -113,15 +134,25 @@ public class Main {
                 System.err.println("Tool call: " + functionName + " args: " + arguments);
 
                 String result;
+
                 if ("Read".equals(functionName)) {
                     JsonNode argsNode = mapper.readTree(arguments);
                     String filePath = argsNode.get("file_path").asText();
                     result = Files.readString(Paths.get(filePath));
+
+                } else if ("Write".equals(functionName)) {
+                    JsonNode argsNode = mapper.readTree(arguments);
+                    String filePath = argsNode.get("file_path").asText();
+                    String content = argsNode.get("content").asText();
+
+                    // Creates the file if it doesn't exist, overwrites if it does
+                    Files.writeString(Paths.get(filePath), content);
+                    result = "OK";
+
                 } else {
                     result = "Unknown tool: " + functionName;
                 }
 
-                // Add tool result to history
                 messages.add(ChatCompletionMessageParam.ofTool(
                         ChatCompletionToolMessageParam.builder()
                                 .toolCallId(toolCall.id())
@@ -129,7 +160,6 @@ public class Main {
                                 .build()
                 ));
             }
-            // Loop continues — model will see tool results and respond again
         }
     }
 }
