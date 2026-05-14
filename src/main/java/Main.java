@@ -14,6 +14,8 @@ import com.openai.models.chat.completions.ChatCompletionUserMessageParam;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -44,7 +46,6 @@ public class Main {
                 .baseUrl(baseUrl)
                 .build();
 
-        // --- Read tool (unchanged) ---
         ChatCompletionTool readTool = ChatCompletionTool.builder()
                 .function(FunctionDefinition.builder()
                         .name("Read")
@@ -64,7 +65,6 @@ public class Main {
                 )
                 .build();
 
-        // --- Write tool (new) ---
         ChatCompletionTool writeTool = ChatCompletionTool.builder()
                 .function(FunctionDefinition.builder()
                         .name("Write")
@@ -88,6 +88,26 @@ public class Main {
                 )
                 .build();
 
+        // --- Bash tool (new) ---
+        ChatCompletionTool bashTool = ChatCompletionTool.builder()
+                .function(FunctionDefinition.builder()
+                        .name("Bash")
+                        .description("Execute a shell command")
+                        .parameters(FunctionParameters.builder()
+                                .putAdditionalProperty("type", JsonValue.from("object"))
+                                .putAdditionalProperty("properties", JsonValue.from(Map.of(
+                                        "command", Map.of(
+                                                "type", "string",
+                                                "description", "The command to execute"
+                                        )
+                                )))
+                                .putAdditionalProperty("required", JsonValue.from(List.of("command")))
+                                .build()
+                        )
+                        .build()
+                )
+                .build();
+
         List<ChatCompletionMessageParam> messages = new ArrayList<>();
         messages.add(ChatCompletionMessageParam.ofUser(
                 ChatCompletionUserMessageParam.builder()
@@ -103,7 +123,8 @@ public class Main {
                             .model("anthropic/claude-haiku-4.5")
                             .messages(messages)
                             .addTool(readTool)
-                            .addTool(writeTool)   // advertise Write tool
+                            .addTool(writeTool)
+                            .addTool(bashTool)   // advertise Bash tool
                             .build()
             );
 
@@ -111,8 +132,7 @@ public class Main {
                 throw new RuntimeException("no choices in response");
             }
 
-            var choice = response.choices().get(0);
-            var message = choice.message();
+            var message = response.choices().get(0).message();
 
             messages.add(ChatCompletionMessageParam.ofAssistant(
                     ChatCompletionAssistantMessageParam.builder()
@@ -144,10 +164,13 @@ public class Main {
                     JsonNode argsNode = mapper.readTree(arguments);
                     String filePath = argsNode.get("file_path").asText();
                     String content = argsNode.get("content").asText();
-
-                    // Creates the file if it doesn't exist, overwrites if it does
                     Files.writeString(Paths.get(filePath), content);
                     result = "OK";
+
+                } else if ("Bash".equals(functionName)) {
+                    JsonNode argsNode = mapper.readTree(arguments);
+                    String command = argsNode.get("command").asText();
+                    result = executeBash(command);
 
                 } else {
                     result = "Unknown tool: " + functionName;
@@ -160,6 +183,31 @@ public class Main {
                                 .build()
                 ));
             }
+        }
+    }
+
+    private static String executeBash(String command) {
+        try {
+            // Run via /bin/sh so pipes, redirects, etc. all work
+            ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c", command);
+            pb.redirectErrorStream(true); // merge stderr into stdout
+            Process process = pb.start();
+
+            // Capture all output
+            StringBuilder output = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(process.getInputStream()))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    output.append(line).append("\n");
+                }
+            }
+
+            process.waitFor();
+            return output.toString();
+
+        } catch (Exception e) {
+            return "Error executing command: " + e.getMessage();
         }
     }
 }
