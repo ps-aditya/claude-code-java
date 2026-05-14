@@ -4,14 +4,18 @@ import com.openai.core.JsonValue;
 import com.openai.models.FunctionDefinition;
 import com.openai.models.FunctionParameters;
 import com.openai.models.chat.completions.ChatCompletion;
+import com.openai.models.chat.completions.ChatCompletionAssistantMessageParam;
 import com.openai.models.chat.completions.ChatCompletionCreateParams;
+import com.openai.models.chat.completions.ChatCompletionMessageParam;
 import com.openai.models.chat.completions.ChatCompletionTool;
+import com.openai.models.chat.completions.ChatCompletionToolMessageParam;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -58,45 +62,74 @@ public class Main {
                 )
                 .build();
 
-        ChatCompletion response = client.chat().completions().create(
-                ChatCompletionCreateParams.builder()
-                        .model("anthropic/claude-haiku-4.5")
-                        .addUserMessage(prompt)
-                        .addTool(readTool)
+        // 1. Initialize conversation history with the user's prompt
+        List<ChatCompletionMessageParam> messages = new ArrayList<>();
+        messages.add(ChatCompletionMessageParam.ofUser(
+                com.openai.models.chat.completions.ChatCompletionUserMessageParam.builder()
+                        .content(prompt)
                         .build()
-        );
+        ));
 
-        if (response.choices().isEmpty()) {
-            throw new RuntimeException("no choices in response");
-        }
+        ObjectMapper mapper = new ObjectMapper();
 
-        var message = response.choices().get(0).message();
-        var toolCalls = message.toolCalls();
+        // 2. Agent loop
+        while (true) {
+            // Call the API with the full message history
+            ChatCompletion response = client.chat().completions().create(
+                    ChatCompletionCreateParams.builder()
+                            .model("anthropic/claude-haiku-4.5")
+                            .messages(messages)
+                            .addTool(readTool)
+                            .build()
+            );
 
-        // If no tool calls, just print the text response and exit
-        if (toolCalls.isEmpty() || toolCalls.get().isEmpty()) {
-            System.out.print(message.content().orElse(""));
-            return;
-        }
+            if (response.choices().isEmpty()) {
+                throw new RuntimeException("no choices in response");
+            }
 
-        // There is a tool call — handling it
-        var toolCall = toolCalls.get().get(0);
-        String functionName = toolCall.function().name();
-        String arguments = toolCall.function().arguments();
+            var choice = response.choices().get(0);
+            var message = choice.message();
 
-        System.err.println("Tool call: " + functionName + " args: " + arguments);
+            // 3. Add assistant's response to history
+            messages.add(ChatCompletionMessageParam.ofAssistant(
+                    ChatCompletionAssistantMessageParam.builder()
+                            .content(message.content().orElse(""))
+                            .toolCalls(message.toolCalls().orElse(List.of()))
+                            .build()
+            ));
 
-        if ("Read".equals(functionName)) {
-            // Parse the JSON arguments to extract file_path
-            ObjectMapper mapper = new ObjectMapper();
-            JsonNode argsNode = mapper.readTree(arguments);
-            String filePath = argsNode.get("file_path").asText();
+            // 4. Check for tool calls — if none, we're done
+            var toolCalls = message.toolCalls();
+            if (toolCalls.isEmpty() || toolCalls.get().isEmpty()) {
+                System.out.print(message.content().orElse(""));
+                return;
+            }
 
-            // Read and print the file contents
-            String fileContents = Files.readString(Paths.get(filePath));
-            System.out.print(fileContents);
+            // 5. Execute each tool call and add results to history
+            for (var toolCall : toolCalls.get()) {
+                String functionName = toolCall.function().name();
+                String arguments = toolCall.function().arguments();
+
+                System.err.println("Tool call: " + functionName + " args: " + arguments);
+
+                String result;
+                if ("Read".equals(functionName)) {
+                    JsonNode argsNode = mapper.readTree(arguments);
+                    String filePath = argsNode.get("file_path").asText();
+                    result = Files.readString(Paths.get(filePath));
+                } else {
+                    result = "Unknown tool: " + functionName;
+                }
+
+                // Add tool result to history
+                messages.add(ChatCompletionMessageParam.ofTool(
+                        ChatCompletionToolMessageParam.builder()
+                                .toolCallId(toolCall.id())
+                                .content(result)
+                                .build()
+                ));
+            }
+            // Loop continues — model will see tool results and respond again
         }
     }
 }
-
-
